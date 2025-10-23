@@ -4,6 +4,7 @@ import { RealtimeCallIncomingEvent } from '../types/index.js';
 import { logger } from '../utils/logger.js';
 import { acceptCall, acceptCallWithClientSecret, createClientSecret } from '../services/callService.js';
 import { startWebSocketConnection } from '../services/websocketService.js';
+import { storeClientSecretForCall } from '../services/transferService.js';
 import { getMcpServers } from '../utils/config.js';
 import { getDomainInfoFromHeaders,getDomainApiKey } from '../services/nsApi.js';
 
@@ -39,9 +40,13 @@ export function createWebhookHandler(client: OpenAI) {
             logger.info('Creating client secret for MCP session:', { callId, mcpServers });
             const clientSecretResponse = await createClientSecret(mcpServers);
             const clientSecret = clientSecretResponse.value;
-            logger.info('Client secret created, now accepting call with it:', { callId });
             
-            await acceptCallWithClientSecret(callId, clientSecret, domainInfo?.description);
+            // Store client secret for use in transfers
+            storeClientSecretForCall(callId, clientSecret);
+            
+            logger.info('Client secret created and stored, now accepting call with it:', { callId });
+            
+            const status = await acceptCallWithClientSecret(callId, clientSecret, domainInfo?.description);
 
             logger.info('Call accepted successfully with client secret:', callId);
             res.status(200).send();
@@ -63,7 +68,7 @@ export function createWebhookHandler(client: OpenAI) {
           
         } catch (error) {
           logger.error('Error processing call:', error);
-          res.status(500).json({ error: 'Failed to process call' });
+          res.status(200).json({ error: 'Failed to process call' });
         }
       } else {
         logger.warn('Unhandled event type:', event.type);

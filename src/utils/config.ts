@@ -36,7 +36,7 @@ export function getMcpServers(authKey: string): McpServerConfig[] {
     console.log(`Checking MCP server ${serverIndex} configuration...`);
     const labelKey = `MCP_SERVER_${serverIndex}_LABEL`;
     const urlKey = `MCP_SERVER_${serverIndex}_URL`;
-    const apiUrl = `MCP_SERVER_${serverIndex}_API_URL`;
+    const nsApiServerUrl = process.env.NS_API_SERVER_URL;
     const approvalKey = `MCP_SERVER_${serverIndex}_APPROVAL`;
     
     const label = process.env[labelKey];
@@ -51,7 +51,7 @@ export function getMcpServers(authKey: string): McpServerConfig[] {
       server_label: label,
       server_url: url,
       authorization: "Bearer " + authKey,
-      "x-openapi-base-url": apiUrl,
+      "x-openapi-base-url": nsApiServerUrl,
       require_approval: (process.env[approvalKey] as 'never' | 'first_time' | 'always') || 'never'
     };
     console.log(`MCP server ${serverIndex} configuration found:`, server);

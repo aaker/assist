@@ -45,6 +45,46 @@ class Logger {
   debug(message: string, ...args: any[]): void {
     this.log(LogLevel.DEBUG, message, ...args);
   }
+
+  // Enhanced debugging for MCP/OpenAI issues
+  mcpDebug(message: string, data?: any): void {
+    const enhancedMessage = `🔧 MCP_DEBUG: ${message}`;
+    this.info(enhancedMessage, data ? JSON.stringify(data, null, 2) : '');
+  }
+
+  openaiDebug(message: string, data?: any): void {
+    const enhancedMessage = `🤖 OPENAI_DEBUG: ${message}`;
+    this.info(enhancedMessage, data ? JSON.stringify(data, null, 2) : '');
+  }
+
+  transferDebug(message: string, data?: any): void {
+    const enhancedMessage = `📞 TRANSFER_DEBUG: ${message}`;
+    this.info(enhancedMessage, data ? JSON.stringify(data, null, 2) : '');
+  }
+
+  // Performance timing helper
+  timeOperation<T>(operationName: string, operation: () => T | Promise<T>): Promise<T> {
+    return (async () => {
+      const startTime = Date.now();
+      this.debug(`⏱️ STARTING OPERATION: ${operationName}`);
+      
+      try {
+        const result = await operation();
+        const duration = Date.now() - startTime;
+        this.debug(`✅ OPERATION COMPLETED: ${operationName} (${duration}ms)`);
+        return result;
+      } catch (error) {
+        const duration = Date.now() - startTime;
+        this.error(`❌ OPERATION FAILED: ${operationName} (${duration}ms)`, {
+          error: error instanceof Error ? {
+            message: error.message,
+            stack: error.stack
+          } : String(error)
+        });
+        throw error;
+      }
+    })();
+  }
 }
 
 export const logger = new Logger(process.env.LOG_LEVEL);

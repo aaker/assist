@@ -87,11 +87,14 @@ export interface ClientSecretRequest {
 
 export interface ClientSecretResponse {
   value: string;
-    expires_at: number;
-    session: {
-      type: string;
-      model: string;
-      object: string
-    }
+  expires_at: number;
+  session: {
+    type: string;
+    model: string;
+    object: string;
+    tools?: Array<{
+      type: 'mcp';
+    } & McpServerConfig>;
+  };
 }
 

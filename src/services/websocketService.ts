@@ -2,7 +2,7 @@ import WebSocket from 'ws';
 import { getConfig } from '../utils/config.js';
 import { logger } from '../utils/logger.js';
 import { ResponseCreatePayload, WebSocketMessage, McpServerConfig } from '../types/index.js';
-import { executeTransfer } from './transferService.js';
+import { executeTransfer, removeClientSecretForCall } from './transferService.js';
 import { createClientSecret } from './callService.js';
 
 const config = getConfig();
@@ -62,8 +62,22 @@ function getCloseCodeDescription(code: number): string {
 }
 
 export async function startWebSocketConnection(callId: string, mcpServers?: McpServerConfig[], existingClientSecret?: string, description?: string | undefined, domain?: string): Promise<void> {
+  logger.info('=== WEBSOCKET CONNECTION START ===', {
+    callId,
+    hasMcpServers: !!(mcpServers && mcpServers.length > 0),
+    mcpServerCount: mcpServers?.length || 0,
+    hasExistingClientSecret: !!existingClientSecret,
+    hasDescription: !!description,
+    domain,
+    timestamp: new Date().toISOString()
+  });
+  
   if (activeConnections.has(callId)) {
-    logger.warn('WebSocket connection already exists for call:', callId);
+    logger.warn('WEBSOCKET CONNECTION ALREADY EXISTS:', {
+      callId,
+      existingConnectionState: activeConnections.get(callId)?.readyState,
+      activeConnectionCount: activeConnections.size
+    });
     return;
   }
 
@@ -71,125 +85,240 @@ export async function startWebSocketConnection(callId: string, mcpServers?: McpS
     let clientSecret: string;
     
     if (existingClientSecret) {
-      // Use pre-created client secret
       clientSecret = existingClientSecret;
-      logger.info('Using existing client secret for WebSocket:', { callId });
+      logger.info('USING EXISTING CLIENT SECRET FOR WEBSOCKET:', {
+        callId,
+        clientSecretLength: clientSecret.length,
+        clientSecretPrefix: clientSecret.substring(0, 20)
+      });
     } else if (mcpServers && mcpServers.length > 0) {
-      // Create new client secret for MCP-enabled session
-      logger.info('Creating client secret for MCP session:', { callId, mcpServers });
+      logger.info('CREATING NEW CLIENT SECRET FOR MCP SESSION:', {
+        callId,
+        mcpServers: mcpServers.map((server, index) => ({
+          index,
+          server_label: server.server_label,
+          server_url: server.server_url,
+          require_approval: server.require_approval
+        }))
+      });
+      
       const clientSecretResponse = await createClientSecret(mcpServers);
       clientSecret = clientSecretResponse.value;
-      logger.info('Client secret created successfully:', { callId, clientSecret });
+      
+      logger.info('CLIENT SECRET CREATED FOR WEBSOCKET:', {
+        callId,
+        secretLength: clientSecret.length,
+        expires_at: clientSecretResponse.expires_at,
+        hasSession: !!clientSecretResponse.session
+      });
     } else {
-      // Use regular API key for non-MCP connections
-      logger.info('No MCP servers, using regular API key for WebSocket:', { callId });
+      logger.info('NO MCP SERVERS - USING API KEY FOR WEBSOCKET:', {
+        callId,
+        apiKeyLength: config.openaiApiKey.length,
+        apiKeyPrefix: config.openaiApiKey.substring(0, 10)
+      });
+      
       const wsUrl = `wss://api.openai.com/v1/realtime?call_id=${callId}`;
       const headers = {
         Authorization: `Bearer ${config.openaiApiKey}`
       };
 
-      logger.info('Connecting to WebSocket with API key:', { callId, wsUrl });
+      logger.info('CONNECTING TO WEBSOCKET WITH API KEY:', {
+        callId,
+        wsUrl,
+        headers: {
+          Authorization: `Bearer ${config.openaiApiKey.substring(0, 10)}...`
+        }
+      });
+      
       const ws = new WebSocket(wsUrl, { headers });
-      setupWebSocketHandlers(ws, callId, description,domain);
+      setupWebSocketHandlers(ws, callId, description, domain);
       return;
     }
     
-    // Connect to WebSocket using client secret
     const wsUrl = `wss://api.openai.com/v1/realtime?model=gpt-realtime&call_id=${callId}`;
     const headers = {
       Authorization: `Bearer ${clientSecret}`
     };
 
-    logger.info('Connecting to WebSocket with client secret:', { callId, wsUrl });
+    logger.info('CONNECTING TO WEBSOCKET WITH CLIENT SECRET:', {
+      callId,
+      wsUrl,
+      headers: {
+        Authorization: `Bearer ${clientSecret.substring(0, 20)}...`
+      },
+      model: 'gpt-realtime'
+    });
 
     const ws = new WebSocket(wsUrl, { headers });
     
-    setupWebSocketHandlers(ws, callId, description,domain);
+    setupWebSocketHandlers(ws, callId, description, domain);
   } catch (error) {
-    logger.error('Failed to start WebSocket connection:', { 
-      callId, 
-      error: error instanceof Error ? error.message : String(error) 
+    logger.error('=== WEBSOCKET CONNECTION FAILED ===', {
+      callId,
+      error: error instanceof Error ? {
+        message: error.message,
+        stack: error.stack,
+        name: error.name
+      } : String(error),
+      hasMcpServers: !!(mcpServers && mcpServers.length > 0),
+      mcpServerCount: mcpServers?.length || 0,
+      hasExistingClientSecret: !!existingClientSecret,
+      timestamp: new Date().toISOString()
     });
     throw error;
   }
 }
 
 function setupWebSocketHandlers(ws: WebSocket, callId: string, description?: string, domain?: string): void {
+  logger.info('SETTING UP WEBSOCKET HANDLERS:', {
+    callId,
+    hasDescription: !!description,
+    domain,
+    timestamp: new Date().toISOString()
+  });
 
   ws.on('open', () => {
-    logger.info('WebSocket connected for callXXX:', callId);
-    console.log('Active WebSocket connections:', Array.from(activeConnections.keys()));
-    logger.info('activeConnections:', Array.from(activeConnections.keys()));
-
-    activeConnections.set(callId, ws);
-   logger.info('activeConnections:', Array.from(activeConnections.keys()));
-
-    //logger.info('Sending session.update message:', callId);
+    logger.info('=== WEBSOCKET CONNECTION ESTABLISHED ===', {
+      callId,
+      readyState: ws.readyState,
+      timestamp: new Date().toISOString()
+    });
     
-    // try {
-    //   let sessionMessage = JSON.stringify(sessionUpdateMessage);
-    //   sessionMessage = sessionMessage.replace('{COMPANY}', description || 'our company');
-    //   sessionMessage = sessionMessage.replace('{DOMAIN}', domain || 'example.com');
-    //   logger.debug('Prepared session.update message:', { callId, sessionMessage });
-    //   ws.send(sessionMessage);
-    //   logger.debug('Sent session.update message:', { callId, sessionMessage });
-    // } catch (error) {
-    //   logger.error('Error sending session.update message:', { callId, error });
-    // }
+    activeConnections.set(callId, ws);
+    
+    logger.info('ACTIVE WEBSOCKET CONNECTIONS UPDATED:', {
+      callId,
+      totalActiveConnections: activeConnections.size,
+      activeCallIds: Array.from(activeConnections.keys()),
+      connectionAdded: activeConnections.has(callId)
+    });
 
-    logger.info('Sending initial response.create message:', callId);
+    logger.info('SENDING INITIAL RESPONSE.CREATE MESSAGE:', {
+      callId,
+      description: description || 'our company',
+      domain: domain || 'unknown'
+    });
    
     try {
       let message = JSON.stringify(responseCreateMessage);
       message = message.replace('{COMPANY}', description || 'our company');
-      logger.debug('Prepared response.create message:', { callId, message });
+      message = message.replace('{DOMAIN}', domain || 'unknown');
+      
+      logger.info('PREPARED INITIAL MESSAGE:', {
+        callId,
+        messageType: 'response.create',
+        messageLength: message.length,
+        message: JSON.stringify(JSON.parse(message), null, 2)
+      });
+      
       ws.send(message);
-      logger.debug('Sent response.create message:', { callId, message });
+      
+      logger.info('INITIAL MESSAGE SENT SUCCESSFULLY:', {
+        callId,
+        messageType: 'response.create',
+        timestamp: new Date().toISOString()
+      });
     } catch (error) {
-      logger.error('Error sending initial message:', { callId, error });
+      logger.error('FAILED TO SEND INITIAL MESSAGE:', {
+        callId,
+        error: error instanceof Error ? {
+          message: error.message,
+          stack: error.stack
+        } : String(error)
+      });
     }
   });
 
   ws.on('message', async (data: Buffer) => {
+    const messageStartTime = Date.now();
+    
     try {
-      const message: WebSocketMessage = JSON.parse(data.toString());
+      const messageText = data.toString();
+      logger.debug('RAW WEBSOCKET MESSAGE RECEIVED:', {
+        callId,
+        messageLength: messageText.length,
+        messagePreview: messageText.substring(0, 200)
+      });
       
-      // Log all message types for MCP debugging
+      const message: WebSocketMessage = JSON.parse(messageText);
+      
+      // Enhanced logging for all message types
+      logger.info('WEBSOCKET MESSAGE PROCESSED:', {
+        callId,
+        type: message.type,
+        timestamp: new Date().toISOString(),
+        processingTime: `${Date.now() - messageStartTime}ms`
+      });
+      
+      // Log all message types for MCP debugging with enhanced details
       if (message.type.includes('mcp') || message.type.includes('tool') || message.type.includes('function')) {
-        logger.info('MCP/Tool related message received:', { 
-          callId, 
-          type: message.type, 
-          message: JSON.stringify(message, null, 2) 
+        logger.info('🔧 MCP/TOOL MESSAGE DETECTED:', {
+          callId,
+          type: message.type,
+          priority: 'HIGH',
+          fullMessage: JSON.stringify(message, null, 2)
         });
       }
       
-      // Debug MCP tool usage
+      // Enhanced MCP tool usage debugging
       if (message.type === 'response.function_call_arguments.delta' || 
           message.type === 'response.function_call_arguments.done') {
-        logger.info('Function call detected:', { 
-          callId, 
-          type: message.type, 
-          message: JSON.stringify(message, null, 2) 
+        logger.info('🚀 FUNCTION CALL ACTIVITY:', {
+          callId,
+          type: message.type,
+          priority: 'CRITICAL',
+          arguments: message.arguments || 'No arguments',
+          fullMessage: JSON.stringify(message, null, 2)
         });
       }
       
-      // Debug tool calls and responses
+      // Enhanced tool call debugging
       if (message.type === 'response.tool_calls.delta' || 
           message.type === 'response.tool_calls.done') {
-        logger.info('Tool call activity:', { 
-          callId, 
-          type: message.type, 
-          message: JSON.stringify(message, null, 2) 
+        logger.info('🛠️ TOOL CALL ACTIVITY:', {
+          callId,
+          type: message.type,
+          priority: 'CRITICAL',
+          toolCalls: message.tool_calls || 'No tool calls',
+          fullMessage: JSON.stringify(message, null, 2)
         });
       }
       
-      // Debug session updates and tool availability
+      // Enhanced session update debugging with tool validation
       if (message.type === 'session.updated') {
-        logger.info('Session updated - checking tool availability:', { 
-          callId, 
-          tools: message.session?.tools || 'No tools found',
-          full_session: JSON.stringify(message.session, null, 2)
+        const tools = message.session?.tools;
+        logger.info('📋 SESSION UPDATED - TOOL AVAILABILITY CHECK:', {
+          callId,
+          priority: 'HIGH',
+          hasTools: !!tools,
+          toolCount: Array.isArray(tools) ? tools.length : 0,
+          toolTypes: Array.isArray(tools) ? tools.map(t => t.type) : [],
+          mcpToolCount: Array.isArray(tools) ? tools.filter(t => t.type === 'mcp').length : 0,
+          fullSession: JSON.stringify(message.session, null, 2)
         });
+        
+        // Specifically validate MCP tools
+        if (Array.isArray(tools)) {
+          const mcpTools = tools.filter(t => t.type === 'mcp');
+          if (mcpTools.length > 0) {
+            logger.info('✅ MCP TOOLS CONFIRMED IN SESSION:', {
+              callId,
+              mcpToolCount: mcpTools.length,
+              mcpTools: mcpTools.map((tool, index) => ({
+                index,
+                server_label: tool.server_label,
+                server_url: tool.server_url
+              }))
+            });
+          } else {
+            logger.warn('❌ NO MCP TOOLS FOUND IN SESSION:', {
+              callId,
+              totalToolCount: tools.length,
+              availableToolTypes: tools.map(t => t.type)
+            });
+          }
+        }
       }
       
       // Check for transfer requests in assistant's response transcript
@@ -229,49 +358,124 @@ function setupWebSocketHandlers(ws: WebSocket, callId: string, description?: str
         }
       }
       
-      // Log detailed error information for failed responses
-      if (message.type === 'response.done' && message.response?.status === 'failed') {
-        logger.error('Response failed with details:', { 
-          callId, 
-          status: message.response.status,
-          status_details: message.response.status_details,
-          full_response: message.response
+      // Enhanced error logging for failed responses
+      if (message.type === 'response.done') {
+        if (message.response?.status === 'failed') {
+          logger.error('💥 RESPONSE FAILED WITH DETAILS:', {
+            callId,
+            priority: 'CRITICAL',
+            status: message.response.status,
+            statusDetails: message.response.status_details,
+            errorType: message.response.status_details?.type,
+            errorCode: message.response.status_details?.code,
+            errorMessage: message.response.status_details?.message,
+            fullResponse: JSON.stringify(message.response, null, 2),
+            timestamp: new Date().toISOString()
+          });
+        } else {
+          logger.info('✅ RESPONSE COMPLETED SUCCESSFULLY:', {
+            callId,
+            status: message.response?.status,
+            usage: message.response?.usage,
+            outputCount: message.response?.output?.length || 0
+          });
+        }
+      }
+      
+      // Enhanced error detection for various error types
+      if (message.type === 'error') {
+        logger.error('❌ WEBSOCKET ERROR MESSAGE:', {
+          callId,
+          priority: 'CRITICAL',
+          errorType: message.error?.type,
+          errorMessage: message.error?.message,
+          errorCode: message.error?.code,
+          fullError: JSON.stringify(message, null, 2)
         });
       }
       
-      // Log all conversation items to see if MCP is being used
+      // Enhanced conversation item logging with MCP detection
       if (message.type === 'conversation.item.created') {
-        logger.info('Conversation item created:', { 
-          callId, 
-          item: JSON.stringify(message.item, null, 2) 
+        const item = message.item;
+        logger.info('💬 CONVERSATION ITEM CREATED:', {
+          callId,
+          itemType: item?.type,
+          itemRole: item?.role,
+          hasContent: !!item?.content,
+          contentCount: Array.isArray(item?.content) ? item.content.length : 0,
+          isFunctionCall: item?.type === 'function_call',
+          isToolCall: item?.content?.some((c: any) => c.type === 'tool_call'),
+          fullItem: JSON.stringify(item, null, 2)
         });
+        
+        // Check for MCP tool usage in conversation items
+        if (item?.content && Array.isArray(item.content)) {
+          const toolCalls = item.content.filter((c: any) => c.type === 'tool_call');
+          if (toolCalls.length > 0) {
+            logger.info('🔧 TOOL CALLS DETECTED IN CONVERSATION:', {
+              callId,
+              toolCallCount: toolCalls.length,
+              toolCalls: toolCalls.map((tc: any, index: number) => ({
+                index,
+                toolType: tc.type,
+                toolName: tc.name,
+                toolId: tc.id
+              }))
+            });
+          }
+        }
       }
       
     } catch (error) {
-      logger.error('Error parsing WebSocket message:', { callId, error, data: data.toString() });
+      logger.error('❌ WEBSOCKET MESSAGE PARSING FAILED:', {
+        callId,
+        error: error instanceof Error ? {
+          message: error.message,
+          stack: error.stack
+        } : String(error),
+        rawDataLength: data.length,
+        rawDataPreview: data.toString().substring(0, 500),
+        processingTime: `${Date.now() - messageStartTime}ms`,
+        timestamp: new Date().toISOString()
+      });
     }
   });
 
   ws.on('close', (code: number, reason: Buffer) => {
     const reasonStr = reason.toString();
-    logger.warn('WebSocket connection closed:', { 
-      callId, 
-      code, 
-      reason: reasonStr,
-      codeDescription: getCloseCodeDescription(code)
-    });
+    const closeDescription = getCloseCodeDescription(code);
+    const isAbnormalClose = code !== 1000 && code !== 1001;
     
-    // If connection closed unexpectedly, log it as an error
-    if (code !== 1000 && code !== 1001) {
-      logger.error('WebSocket closed abnormally:', { 
-        callId, 
-        code, 
-        reason: reasonStr,
-        description: getCloseCodeDescription(code)
+    const closeDetails = {
+      callId,
+      code,
+      reason: reasonStr,
+      codeDescription: closeDescription,
+      isAbnormal: isAbnormalClose,
+      timestamp: new Date().toISOString(),
+      connectionDuration: 'unknown' // Could be calculated if we track open time
+    };
+    
+    if (isAbnormalClose) {
+      logger.error('🔴 WEBSOCKET CLOSED ABNORMALLY:', {
+        ...closeDetails,
+        priority: 'HIGH',
+        possibleCauses: [
+          'Network connectivity issues',
+          'OpenAI server error',
+          'Authentication failure',
+          'Client secret expiration',
+          'MCP server configuration error'
+        ]
       });
+    } else {
+      logger.info('✅ WEBSOCKET CLOSED NORMALLY:', closeDetails);
     }
     
     activeConnections.delete(callId);
+    
+    // Clean up stored client secret for this call
+    removeClientSecretForCall(callId);
     
     // Clean up ping interval
     const pingInterval = pingIntervals.get(callId);
@@ -299,14 +503,38 @@ function setupWebSocketHandlers(ws: WebSocket, callId: string, description?: str
   });
 
   ws.on('error', (error: Error) => {
-    logger.error('WebSocket error:', { callId, error: error.message, stack: error.stack });
+    logger.error('🚨 WEBSOCKET ERROR OCCURRED:', {
+      callId,
+      priority: 'CRITICAL',
+      error: {
+        message: error.message,
+        name: error.name,
+        stack: error.stack,
+        code: (error as any).code,
+        errno: (error as any).errno,
+        syscall: (error as any).syscall
+      },
+      connectionState: ws.readyState,
+      timestamp: new Date().toISOString(),
+      troubleshooting: [
+        'Check network connectivity',
+        'Verify OpenAI API key validity',
+        'Confirm MCP server accessibility',
+        'Check client secret expiration',
+        'Review firewall/proxy settings'
+      ]
+    });
+    
     activeConnections.delete(callId);
     
-    // Clean up ping interval
+    // Clean up stored client secret for this call
+    removeClientSecretForCall(callId);
+    
     const pingInterval = pingIntervals.get(callId);
     if (pingInterval) {
       clearInterval(pingInterval);
       pingIntervals.delete(callId);
+      logger.info('Cleaned up ping interval for failed connection:', { callId });
     }
   });
 
@@ -327,6 +555,9 @@ export function closeConnection(callId: string): boolean {
   if (ws) {
     ws.close();
     activeConnections.delete(callId);
+    
+    // Clean up stored client secret for this call
+    removeClientSecretForCall(callId);
     
     // Clean up ping interval
     const pingInterval = pingIntervals.get(callId);

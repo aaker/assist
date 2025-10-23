@@ -5,7 +5,10 @@ import { TransferRequest } from '../types/index.js';
 
 const config = getConfig();
 
-const authHeaders = {
+// Store client secrets for active calls to use for transfers
+const callClientSecrets = new Map<string, string>();
+
+const defaultAuthHeaders = {
   Authorization: `Bearer ${config.openaiApiKey}`,
   'Content-Type': 'application/json'
 };
@@ -51,21 +54,55 @@ export function detectTransferIntent(text: string): { isTransfer: boolean; trans
   return { isTransfer: true, transferTo: 'operator' };
 }
 
+// Function to store client secret for a call
+export function storeClientSecretForCall(callId: string, clientSecret: string): void {
+  logger.info('STORING CLIENT SECRET FOR CALL:', {
+    callId,
+    clientSecretLength: clientSecret.length,
+    storedSecretsCount: callClientSecrets.size + 1
+  });
+  callClientSecrets.set(callId, clientSecret);
+}
+
+// Function to remove client secret when call ends
+export function removeClientSecretForCall(callId: string): void {
+  const removed = callClientSecrets.delete(callId);
+  logger.info('REMOVED CLIENT SECRET FOR CALL:', {
+    callId,
+    wasStored: removed,
+    remainingSecretsCount: callClientSecrets.size
+  });
+}
+
 export async function executeTransfer(transferRequest: TransferRequest): Promise<void> {
   const { callId, transferTo, reason } = transferRequest;
   
-  logger.info('Executing call transfer:', { callId, transferTo, reason });
+  logger.info('=== EXECUTING CALL TRANSFER ===', {
+    callId,
+    transferTo,
+    reason,
+    hasStoredClientSecret: callClientSecrets.has(callId),
+    timestamp: new Date().toISOString()
+  });
   
   try {
-    // First, notify OpenAI about the refer
     await referCall(callId, transferTo, reason);
     
-    logger.info('Call transfer executed successfully:', { callId, transferTo });
+    logger.info('=== CALL TRANSFER EXECUTED SUCCESSFULLY ===', {
+      callId,
+      transferTo,
+      timestamp: new Date().toISOString()
+    });
   } catch (error) {
-    logger.error('Failed to execute call transfer:', { 
-      callId, 
-      transferTo, 
-      error: error instanceof Error ? error.message : String(error) 
+    logger.error('=== CALL TRANSFER FAILED ===', {
+      callId,
+      transferTo,
+      error: error instanceof Error ? {
+        message: error.message,
+        stack: error.stack,
+        name: error.name
+      } : String(error),
+      timestamp: new Date().toISOString()
     });
     throw error;
   }
@@ -73,6 +110,31 @@ export async function executeTransfer(transferRequest: TransferRequest): Promise
 
 async function referCall(callId: string, transferTo: string, reason?: string): Promise<void> {
   const url = `https://api.openai.com/v1/realtime/calls/${callId}/refer`;
+  
+  logger.info('=== CALL REFER START ===', {
+    callId,
+    transferTo,
+    reason,
+    url,
+    timestamp: new Date().toISOString()
+  });
+  
+  // Determine which authentication to use
+  const clientSecret = callClientSecrets.get(callId);
+  const authHeaders = clientSecret ? {
+    Authorization: `Bearer ${clientSecret}`,
+    'Content-Type': 'application/json'
+  } : defaultAuthHeaders;
+  
+  logger.info('AUTHENTICATION METHOD FOR TRANSFER:', {
+    callId,
+    usingClientSecret: !!clientSecret,
+    clientSecretLength: clientSecret?.length,
+    authMethod: clientSecret ? 'CLIENT_SECRET' : 'API_KEY',
+    authHeader: clientSecret ? 
+      `Bearer ${clientSecret.substring(0, 20)}...` : 
+      `Bearer ${config.openaiApiKey.substring(0, 10)}...`
+  });
   
   // Extract just the number/extension from strings like "user 2000" or "department sales"
   let cleanTarget = transferTo;
@@ -94,27 +156,94 @@ async function referCall(callId: string, transferTo: string, reason?: string): P
     reason: reason || `Transfer requested to ${transferTo}`
   };
   
-  logger.info('Sending refer request to OpenAI:', { callId, url, payload });
+  logger.info('REFER REQUEST DETAILS:', {
+    callId,
+    originalTransferTo: transferTo,
+    cleanTarget,
+    sipUri,
+    payload: JSON.stringify(payload, null, 2),
+    headers: {
+      Authorization: authHeaders.Authorization.substring(0, 30) + '...',
+      'Content-Type': authHeaders['Content-Type']
+    }
+  });
+  
+  const requestStartTime = Date.now();
   
   try {
+    logger.info('SENDING REFER REQUEST:', {
+      callId,
+      method: 'POST',
+      url,
+      bodySize: JSON.stringify(payload).length,
+      timestamp: new Date().toISOString()
+    });
+    
     const response = await fetch(url, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify(payload)
     });
     
+    const requestDuration = Date.now() - requestStartTime;
+    
+    logger.info('REFER RESPONSE RECEIVED:', {
+      callId,
+      status: response.status,
+      statusText: response.statusText,
+      headers: Object.fromEntries(response.headers.entries()),
+      requestDuration: `${requestDuration}ms`,
+      ok: response.ok,
+      authMethodUsed: clientSecret ? 'CLIENT_SECRET' : 'API_KEY'
+    });
+    
     if (!response.ok) {
       const errorText = await response.text();
+      logger.error('REFER REQUEST FAILED:', {
+        callId,
+        status: response.status,
+        statusText: response.statusText,
+        errorText,
+        requestDuration: `${requestDuration}ms`,
+        authMethodUsed: clientSecret ? 'CLIENT_SECRET' : 'API_KEY',
+        payload: JSON.stringify(payload, null, 2),
+        troubleshooting: [
+          clientSecret ? 'Client secret may have expired' : 'API key may be invalid',
+          'Call may have ended before transfer',
+          'SIP URI format may be incorrect',
+          'Target extension may not exist'
+        ]
+      });
       throw new Error(`HTTP ${response.status}: ${errorText}`);
     }
     
     const responseText = await response.text();
+    logger.info('RAW REFER RESPONSE:', {
+      callId,
+      responseText,
+      responseLength: responseText.length
+    });
+    
     const responseData = responseText ? JSON.parse(responseText) : null;
-    logger.info('Call referred successfully:', { callId, response: responseData });
+    logger.info('=== CALL REFERRED SUCCESSFULLY ===', {
+      callId,
+      response: responseData,
+      requestDuration: `${requestDuration}ms`,
+      authMethodUsed: clientSecret ? 'CLIENT_SECRET' : 'API_KEY'
+    });
   } catch (error) {
-    logger.error('Failed to refer call:', { 
-      callId, 
-      error: error instanceof Error ? error.message : String(error) 
+    const requestDuration = Date.now() - requestStartTime;
+    logger.error('=== CALL REFER FAILED ===', {
+      callId,
+      error: error instanceof Error ? {
+        message: error.message,
+        stack: error.stack,
+        name: error.name
+      } : String(error),
+      requestDuration: `${requestDuration}ms`,
+      authMethodUsed: clientSecret ? 'CLIENT_SECRET' : 'API_KEY',
+      hasStoredSecret: callClientSecrets.has(callId),
+      timestamp: new Date().toISOString()
     });
     throw error;
   }
